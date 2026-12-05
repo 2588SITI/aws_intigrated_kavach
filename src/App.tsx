@@ -119,6 +119,8 @@ export default function App() {
   const [isFetching, setIsFetching] = useState(false);
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const [availableLocos, setAvailableLocos] = useState<string[]>([]);
+  const [cloudStartDate, setCloudStartDate] = useState<string>('All');
+  const [cloudEndDate, setCloudEndDate] = useState<string>('All');
   const [cloudLoco, setCloudLoco] = useState<string>('All');
   const [division, setDivision] = useState<string>('SC'); // Default to SC
 
@@ -253,18 +255,18 @@ export default function App() {
   };
 
   const analyzeCloudData = async () => {
-    if (startDate === 'All' || endDate === 'All') {
+    if (cloudStartDate === 'All' || cloudEndDate === 'All') {
       alert('Please select both Start and End dates.');
       return;
     }
 
     setIsFetching(true);
     try {
-      const startT = parseDateString(startDate);
-      const endT = parseDateString(endDate);
+      const startT = parseDateString(cloudStartDate);
+      const endT = parseDateString(cloudEndDate);
 
       // Filter files by date and type
-      console.log(`Filtering ${cloudFiles.length} cloud files for range ${startDate} to ${endDate}...`);
+      console.log(`Filtering ${cloudFiles.length} cloud files for range ${cloudStartDate} to ${cloudEndDate}...`);
       console.log(`Start Timestamp: ${startT}, End Timestamp: ${endT}`);
       
       const selectedFiles = cloudFiles.filter(f => {
@@ -295,10 +297,17 @@ export default function App() {
         return;
       }
 
+      const isNonRfLogName = (nameOnly: string) => {
+        if (nameOnly.includes('RFCOMM')) return false;
+        return nameOnly.includes('TRNMSNMA') || /\bTRN\b/.test(nameOnly) || nameOnly.includes('TRN_') || nameOnly.includes('_TRN') || nameOnly.includes('RADIO') || nameOnly.includes('FAULT');
+      };
+
       const rfTrFiles = selectedFiles.filter(f => {
         const name = f.name.toUpperCase();
         const nameOnly = f.name.split('/').pop()?.toUpperCase() || '';
         
+        if (isNonRfLogName(nameOnly)) return false;
+
         // Priority 1: Explicit markers
         if (nameOnly.includes('RFCOMM_TR')) return true;
         if (nameOnly.includes('RFCOMM_ST')) return false;
@@ -312,8 +321,10 @@ export default function App() {
         if (name.includes('RFCOMM_ST')) return false;
         
         // Priority 4: Filename content (LOCO or 5-digit ID)
-        // We check nameOnly to avoid folder names triggering this for the wrong files
         if (nameOnly.includes('LOCO') || /\b\d{5}\b/.test(nameOnly)) return true;
+
+        // Priority 5: Generic RFCOMM file not marked as station
+        if (nameOnly.includes('RFCOMM') && !nameOnly.includes('STN') && !nameOnly.includes('STATION') && !nameOnly.includes('_ST')) return true;
         
         // Fallback
         return name.includes('LOCO') && !nameOnly.includes('STN') && !nameOnly.includes('STATION');
@@ -322,6 +333,8 @@ export default function App() {
       const rfStFiles = selectedFiles.filter(f => {
         const name = f.name.toUpperCase();
         const nameOnly = f.name.split('/').pop()?.toUpperCase() || '';
+
+        if (isNonRfLogName(nameOnly)) return false;
         
         // Priority 1: Explicit markers
         if (nameOnly.includes('RFCOMM_ST')) return true;
@@ -397,6 +410,8 @@ export default function App() {
       }
       setSelectedStation('All');
       setSelectedLoco('All');
+      setStartDate('All');
+      setEndDate('All');
     } catch (err: any) {
       console.error('Error analyzing cloud data:', err);
       alert(`Failed to analyze data from AWS S3: ${err.message || 'Unknown error'}`);
@@ -464,8 +479,9 @@ export default function App() {
       const endT = endDate !== 'All' ? parseDateString(endDate) : Infinity;
 
       const filterByDate = (item: any) => {
-        if (!item.date) return true;
+        if (!item.date || item.date === 'Unknown' || item.date === 'N/A') return true;
         const itemT = parseDateString(item.date);
+        if (itemT === 0) return true;
         return itemT >= startT && itemT <= endT;
       };
 
@@ -561,7 +577,7 @@ export default function App() {
 
       filtered.stationStats = Object.values(aggregated).map(s => ({
         ...s,
-        percentage: s.totalPercSum / s.totalRowCount,
+        percentage: s.totalRowCount > 0 ? s.totalPercSum / s.totalRowCount : (s.totalExp > 0 ? (s.totalRec / s.totalExp) * 100 : 0),
         expected: s.totalExp,
         received: s.totalRec,
         rowCount: s.totalRowCount,
@@ -2041,8 +2057,8 @@ export default function App() {
                     <Clock className="w-3 h-3" /> Start Date
                   </label>
                   <select 
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
+                    value={cloudStartDate}
+                    onChange={(e) => setCloudStartDate(e.target.value)}
                     className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50 transition-all"
                   >
                     <option value="All" className="bg-slate-900">Select Date</option>
@@ -2057,8 +2073,8 @@ export default function App() {
                     <Clock className="w-3 h-3" /> End Date
                   </label>
                   <select 
-                    value={endDate}
-                    onChange={(e) => setEndDate(e.target.value)}
+                    value={cloudEndDate}
+                    onChange={(e) => setCloudEndDate(e.target.value)}
                     className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50 transition-all"
                   >
                     <option value="All" className="bg-slate-900">Select Date</option>
@@ -2098,10 +2114,10 @@ export default function App() {
 
                 <button
                   onClick={analyzeCloudData}
-                  disabled={isFetching || startDate === 'All' || endDate === 'All'}
+                  disabled={isFetching || cloudStartDate === 'All' || cloudEndDate === 'All'}
                   className={cn(
                     "w-full py-3 rounded-xl font-bold transition-all flex items-center justify-center gap-2 shadow-lg",
-                    (!isFetching && startDate !== 'All' && endDate !== 'All')
+                    (!isFetching && cloudStartDate !== 'All' && cloudEndDate !== 'All')
                       ? "bg-emerald-500 hover:bg-emerald-400 text-white shadow-emerald-500/20" 
                       : "bg-white/5 text-slate-500 cursor-not-allowed border border-white/5"
                   )}
@@ -2272,7 +2288,19 @@ export default function App() {
 
             {activeTab === 'summary' && filteredStats && <ExecutiveSummary stats={filteredStats} setActiveTab={setActiveTab} />}
             {activeTab === 'mapping' && filteredStats && <DeepMapping stats={filteredStats} files={files} />}
-            {activeTab === 'station' && filteredStats && <StationAnalysis stats={filteredStats} />}
+            {activeTab === 'station' && filteredStats && (
+              <StationAnalysis
+                stats={filteredStats}
+                rawStationStats={stats?.stationStats || []}
+                activeFilters={{ selectedStation, selectedLoco, startDate, endDate }}
+                onResetFilters={() => {
+                  setSelectedStation('All');
+                  setSelectedLoco('All');
+                  setStartDate('All');
+                  setEndDate('All');
+                }}
+              />
+            )}
             {activeTab === 'ops' && filteredStats && <OperationsSummary stats={filteredStats} />}
             {activeTab === 'expert' && filteredStats && (
               <ExpertDiagnostics 
@@ -2298,7 +2326,18 @@ export default function App() {
   );
 }
 
-function StationAnalysis({ stats }: { stats: DashboardStats }) {
+function StationAnalysis({
+  stats,
+  rawStationStats = [],
+  activeFilters,
+  onResetFilters
+}: {
+  stats: DashboardStats;
+  rawStationStats?: DashboardStats['stationStats'];
+  activeFilters?: { selectedStation: string; selectedLoco: string; startDate: string; endDate: string };
+  onResetFilters?: () => void;
+}) {
+  const rawStationStatsCount = rawStationStats.length;
   // Group stats by station and source for comparison
   const stationComparison = stats.stationStats.reduce((acc: any[], curr) => {
     const existing = acc.find(a => a.stationId === curr.stationId);
@@ -2584,13 +2623,37 @@ function StationAnalysis({ stats }: { stats: DashboardStats }) {
               <div className="w-20 h-20 bg-white/5 rounded-full flex items-center justify-center mx-auto">
                 <BarChart3 className="w-10 h-10 text-slate-600" />
               </div>
-              <div className="space-y-2">
+              <div className="space-y-3">
                 <p className="text-slate-400 font-medium">No RFCOMM data available for comparison</p>
-                <p className="text-slate-500 text-sm max-w-md mx-auto">
+                <p className="text-slate-500 text-sm max-w-lg mx-auto">
                   {stats.stationStats.length === 0 
-                    ? "No RFCOMM records were found in the processed files. Please check if the uploaded logs contain RFCOMM performance data."
+                    ? (rawStationStatsCount > 0
+                        ? `Found ${rawStationStatsCount} RFCOMM records in the uploaded logs, but they were hidden by active filters (${[
+                            activeFilters?.selectedLoco && activeFilters.selectedLoco !== 'All' ? `Loco: ${activeFilters.selectedLoco}` : null,
+                            activeFilters?.selectedStation && activeFilters.selectedStation !== 'All' ? `Station: ${activeFilters.selectedStation}` : null,
+                            activeFilters?.startDate && activeFilters.startDate !== 'All' ? `From: ${activeFilters.startDate}` : null,
+                            activeFilters?.endDate && activeFilters.endDate !== 'All' ? `To: ${activeFilters.endDate}` : null,
+                          ].filter(Boolean).join(', ') || 'Filter active'}).`
+                        : stats.skippedRfRows > 0
+                          ? `${stats.skippedRfRows} RFCOMM rows were skipped because Station ID could not be identified. Check that your RFCOMM CSV/Excel has a 'Station Id' (or 'Station Code') column.`
+                          : "No RFCOMM records were found in the processed files. Make sure you uploaded RF Train (RFCOMM_TR) and/or RF Station (RFCOMM_ST) files (not only TRN/Radio logs).")
                     : `Found ${stats.stationStats.length} RFCOMM records, but they couldn't be matched for comparison. Ensure station IDs and directions are consistent between Train and Station logs.`}
                 </p>
+                {stats.stationStats.length === 0 && rawStationStatsCount > 0 && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-xs text-slate-500 font-mono">
+                      Available in RFCOMM logs — Dates: {Array.from(new Set(rawStationStats.map(r => r.date))).slice(0, 5).join(', ')} | Locos: {Array.from(new Set(rawStationStats.map(r => r.locoId))).slice(0, 8).join(', ')}
+                    </p>
+                    {onResetFilters && (
+                      <button
+                        onClick={onResetFilters}
+                        className="px-4 py-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-400 border border-emerald-500/30 rounded-xl text-xs font-bold transition-all"
+                      >
+                        Reset All Filters
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}

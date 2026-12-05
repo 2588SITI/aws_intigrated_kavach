@@ -8,10 +8,86 @@ import * as XLSX from 'xlsx';
 import { RFData, TRNData, RadioData, DashboardStats, bucketDelay } from '../types';
 import { KAVACH_OFFICIAL_SPECS } from './kavachSpecs';
 
+const extractDateFromFilenameFallback = (fileName: string): string | null => {
+  const nameOnly = fileName.split('/').pop() || fileName;
+  const findDate = (str: string): string | null => {
+    const match = str.match(/\d{1,2}[-/._]\d{1,2}[-/._]\d{2,4}/);
+    if (match) {
+      const parts = match[0].split(/[-/._]/);
+      if (parts.length === 3) {
+        let day, month, year;
+        if (parts[0].length === 4) {
+          year = parts[0];
+          month = parts[1].padStart(2, '0');
+          day = parts[2].padStart(2, '0');
+        } else {
+          day = parts[0].padStart(2, '0');
+          month = parts[1].padStart(2, '0');
+          year = parts[2].length === 2 ? `20${parts[2]}` : parts[2];
+        }
+        return `${day}/${month}/${year}`;
+      }
+    }
+    const match8 = str.match(/\b(\d{8})\b/);
+    if (match8) {
+      const val = match8[1];
+      const year = parseInt(val.substring(0, 4));
+      if (year > 1900 && year < 2100) {
+        return `${val.substring(6, 8)}/${val.substring(4, 6)}/${val.substring(0, 4)}`;
+      }
+      const yearEnd = parseInt(val.substring(4, 8));
+      if (yearEnd > 1900 && yearEnd < 2100) {
+        return `${val.substring(0, 2)}/${val.substring(2, 4)}/${val.substring(4, 8)}`;
+      }
+    }
+    return null;
+  };
+  return findDate(nameOnly) || findDate(fileName);
+};
+
+const extractStationIdFromFilenameFallback = (fileName: string): string | null => {
+  const nameOnly = (fileName.split('/').pop() || fileName).replace(/\.[^.]+$/, '');
+  const upper = nameOnly.toUpperCase();
+  if (!upper.includes('RFCOMM_ST') && !upper.includes('_ST_') && !upper.includes('STATION') && !upper.includes('STN')) {
+    return null;
+  }
+  const cleaned = upper
+    .replace(/\d{1,4}[-/._]\d{1,2}[-/._]\d{1,4}/g, ' ')
+    .replace(/\b\d{8}\b/g, ' ')
+    .replace(/RFCOMM_ST|RFCOMM_TR|RFCOMM|STATION|STN|REPORT|LOG|DATA|FILE/g, ' ')
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .trim();
+  const tokens = cleaned.split(/\s+/).filter(t => t.length >= 2 && t.length <= 10 && !/^\d{5,6}$/.test(t));
+  return tokens.length > 0 ? tokens[0] : null;
+};
+
+const scoreHeaderTokens = (tokens: string[]): number => {
+  const headerKeywords = [
+    'loco', 'station', 'stn', 'direction', 'expected', 'received', 'recieved',
+    'percentage', 'perc', 'success', 'date', 'time', 'mode', 'speed', 'nms',
+    'packet', 'pkt', 'rfid', 'fault', 'radio', 'abs', 'brake', 'signal', 'emr'
+  ];
+  const matched = new Set<string>();
+  for (const token of tokens) {
+    const t = String(token || '').toLowerCase().trim();
+    if (!t || t.length > 40) continue;
+    for (const kw of headerKeywords) {
+      if (t.includes(kw)) {
+        matched.add(kw);
+      }
+    }
+  }
+  return matched.size;
+};
+
 export const parseFile = async (file: File | Blob, fileName?: string): Promise<any[]> => {
   const name = fileName || (file as File).name || '';
+  const lowerName = name.toLowerCase();
+  const filenameDate = extractDateFromFilenameFallback(name);
+  const filenameStation = extractStationIdFromFilenameFallback(name);
+
   return new Promise((resolve, reject) => {
-    if (name.endsWith('.csv')) {
+    if (lowerName.endsWith('.csv')) {
       const reader = new FileReader();
       reader.onload = (e) => {
         const text = e.target?.result as string;
@@ -37,21 +113,25 @@ export const parseFile = async (file: File | Blob, fileName?: string): Promise<a
             foundDate = dateStr;
           }
         }
+        if (!foundDate && filenameDate) {
+          foundDate = filenameDate;
+        }
 
-        // Filename extraction disabled per user request
-        const isTrainFile = name.toUpperCase().includes('RFCOMM_TR') || name.toUpperCase().includes('LOCO');
-        const isStationFile = name.toUpperCase().includes('RFCOMM_ST') || name.toUpperCase().includes('STN') || name.toUpperCase().includes('STATION');
-
-        // Detect header row in CSV by scanning for expected keywords
+        // Detect header row in CSV by scoring multi-column header matches (avoids title/banner lines)
         const lines = text.split('\n');
         let headerRowIndex = 0;
-        const expectedKeywords = ['Loco Id', 'Date', 'Time', 'Station', 'Direction', 'Expected', 'Received', 'Percentage'];
-        
-        for (let i = 0; i < Math.min(lines.length, 15); i++) {
-          const line = lines[i].toLowerCase();
-          if (expectedKeywords.some(k => line.includes(k.toLowerCase()))) {
+        let bestScore = 0;
+        for (let i = 0; i < Math.min(lines.length, 25); i++) {
+          const cells = lines[i].split(/[,;\t]/);
+          const score = scoreHeaderTokens(cells);
+          if (score >= 3) {
             headerRowIndex = i;
+            bestScore = score;
             break;
+          }
+          if (score > bestScore && cells.length >= 2) {
+            bestScore = score;
+            headerRowIndex = i;
           }
         }
         
@@ -70,6 +150,9 @@ export const parseFile = async (file: File | Blob, fileName?: string): Promise<a
               });
               if (foundDate && !newRow['Date'] && !newRow['Log Date']) {
                 newRow['_extractedDate'] = foundDate;
+              }
+              if (filenameStation) {
+                newRow['_extractedStationId'] = filenameStation;
               }
               return newRow;
             });
@@ -90,18 +173,21 @@ export const parseFile = async (file: File | Blob, fileName?: string): Promise<a
         
         const rawData: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
         
-        // Try to find the header row if the first one seems wrong
-        const expectedHeaders = ['Expected', 'Received', 'Station', 'Loco', 'Direction', 'Success', 'Nominal', 'Reverse'];
+        // Score first 25 rows to find the actual table header row (avoids single-cell title banners)
         let headerRowIndex = 0;
-        for (let i = 0; i < Math.min(rawData.length, 10); i++) {
+        let bestScore = 0;
+        for (let i = 0; i < Math.min(rawData.length, 25); i++) {
           const row = rawData[i];
           if (Array.isArray(row)) {
-            const hasHeader = row.some(cell => 
-              expectedHeaders.some(h => String(cell).toLowerCase().includes(h.toLowerCase()))
-            );
-            if (hasHeader) {
+            const score = scoreHeaderTokens(row.map(c => String(c ?? '')));
+            if (score >= 3) {
               headerRowIndex = i;
+              bestScore = score;
               break;
+            }
+            if (score > bestScore && row.filter(c => c !== undefined && c !== null && String(c).trim() !== '').length >= 2) {
+              bestScore = score;
+              headerRowIndex = i;
             }
           }
         }
@@ -145,10 +231,9 @@ export const parseFile = async (file: File | Blob, fileName?: string): Promise<a
           }
           if (foundDate) break;
         }
-
-        // Filename extraction disabled per user request
-        const isTrainFile = name.toUpperCase().includes('RFCOMM_TR') || name.toUpperCase().includes('LOCO');
-        const isStationFile = name.toUpperCase().includes('RFCOMM_ST') || name.toUpperCase().includes('STN') || name.toUpperCase().includes('STATION');
+        if (!foundDate && filenameDate) {
+          foundDate = filenameDate;
+        }
 
         // Clean keys
         const cleaned = jsonData.map((row: any) => {
@@ -158,6 +243,9 @@ export const parseFile = async (file: File | Blob, fileName?: string): Promise<a
           });
           if (foundDate && !newRow['Date'] && !newRow['Log Date']) {
             newRow['_extractedDate'] = foundDate;
+          }
+          if (filenameStation) {
+            newRow['_extractedStationId'] = filenameStation;
           }
           return newRow;
         });
@@ -174,11 +262,16 @@ const normalizeStationId = (id: any): string => {
   return String(id).toUpperCase().replace(/\s+STATION$/i, '').trim();
 };
 
+const normalizeHeaderKey = (key: string): string => {
+  return (key || '').toLowerCase().replace(/[\s._\-()]/g, '');
+};
+
 const findColumn = (row: any, ...aliases: string[]) => {
   if (!row) return null;
   const keys = Object.keys(row);
   for (const alias of aliases) {
-    const found = keys.find(k => k.toLowerCase().replace(/\s/g, '') === (alias || '').toLowerCase().replace(/\s/g, ''));
+    const target = normalizeHeaderKey(alias);
+    const found = keys.find(k => normalizeHeaderKey(k) === target);
     if (found) return found;
   }
   return null;
@@ -265,7 +358,17 @@ const parseNumber = (val: any): number => {
 
 export const parseDateString = (d: string) => {
   if (!d || d === 'Unknown' || d === 'N/A') return 0;
-  const parts = d.split(/[-/.]/);
+  const trimmed = String(d).trim();
+  // Handle Excel serial date numbers (e.g., 46182 or 46182.5)
+  if (/^\d{5}(\.\d+)?$/.test(trimmed)) {
+    const serial = parseFloat(trimmed);
+    if (serial > 30000 && serial < 70000) {
+      const utc = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate()).getTime();
+    }
+  }
+  const dateOnly = trimmed.split(/\s+/)[0];
+  const parts = dateOnly.split(/[-/.]/);
   if (parts.length === 3) {
     let day, month, year;
     // Check if first part is a year (4 digits)
@@ -282,7 +385,7 @@ export const parseDateString = (d: string) => {
     const date = new Date(year, month, day);
     return isNaN(date.getTime()) ? 0 : date.getTime();
   }
-  const date = new Date(d);
+  const date = new Date(trimmed);
   return isNaN(date.getTime()) ? 0 : date.getTime();
 };
 
@@ -522,9 +625,9 @@ export const processDashboardData = (
   const trnLocoIdCol = findColumn(firstTrn, 'Loco Id', 'Loco Id.', 'Loco_Id');
   const radioLocoIdCol = findColumn(firstRadio, 'Loco Id', 'Loco Id.', 'Loco_Id');
   const rfKeys_ = Object.keys(firstRfAny);
-  const stnIdCol = findColumn(firstRfAny, 'Station Id', 'StationId', 'Station_Id', 'Station', 'Stn', 'StnId', 'Stn_Id', 'Station Name', 'StationName');
+  const stnIdCol = findColumn(firstRfAny, 'Station Id', 'StationId', 'Station_Id', 'Station Code', 'StationCode', 'Stn Code', 'StnCode', 'Station', 'Stn', 'StnId', 'Stn_Id', 'Station Name', 'StationName');
   const stnNameCol = findColumn(firstRfAny, 'Station Name', 'StationName', 'Station_Name', 'StnName', 'Stn Name', 'Station_Name_1');
-  const percentageCol = findColumn(firstRfAny, 'Percentage', 'Perc', 'Success', 'RFCOMM %', 'Success %', 'Perc %', 'SuccessPerc', 'Success_Perc') || (rfKeys_.length > 7 ? rfKeys_[7] : 'Percentage');
+  const percentageCol = findColumn(firstRfAny, 'Percentage', 'Perc', 'Success', 'RFCOMM %', 'RFCOMM', 'Success %', 'Perc %', 'SuccessPerc', 'Success_Perc', 'Success Rate') || (rfKeys_.length > 7 ? rfKeys_[7] : 'Percentage');
   const nominalPercCol = findColumn(firstRfAny, 'Nominal Perc', 'NominalPerc', 'Nominal %') || 'Nominal Perc';
   const reversePercCol = findColumn(firstRfAny, 'Reverse Perc', 'ReversePerc', 'Reverse %') || 'Reverse Perc';
   
@@ -612,7 +715,19 @@ export const processDashboardData = (
 
   const normalizeDate = (d: string) => {
     if (!d || d === 'Unknown' || d === 'N/A') return 'Unknown';
-    const parts = d.split(/[-/.]/);
+    const trimmed = String(d).trim();
+    if (/^\d{5}(\.\d+)?$/.test(trimmed)) {
+      const serial = parseFloat(trimmed);
+      if (serial > 30000 && serial < 70000) {
+        const utc = new Date(Math.round((serial - 25569) * 86400 * 1000));
+        const dd = String(utc.getUTCDate()).padStart(2, '0');
+        const mm = String(utc.getUTCMonth() + 1).padStart(2, '0');
+        const yyyy = String(utc.getUTCFullYear());
+        return `${dd}/${mm}/${yyyy}`;
+      }
+    }
+    const dateOnly = trimmed.split(/\s+/)[0];
+    const parts = dateOnly.split(/[-/.]/);
     if (parts.length === 3) {
       let day, month, year;
       // Determine if Year is at the start (4 digits) or end
@@ -628,7 +743,7 @@ export const processDashboardData = (
       }
       return `${day}/${month}/${year}`;
     }
-    return d;
+    return trimmed;
   };
 
   const getRfTime = (row: any) => {
@@ -844,8 +959,8 @@ export const processDashboardData = (
   const trnKeys = trnData && trnData.length > 0 ? Object.keys(trnData[0]) : [];
   const trnRadioCol = trnKeys[4] || 'Radio'; // Column E is index 4
   
-  const expectedCol = findColumn(firstRfAny, 'Expected', 'Exp', 'Total', 'Expected Count', 'Exp Count', 'ExpCount');
-  const receivedCol = findColumn(firstRfAny, 'Received', 'Rec', 'SuccessCount', 'Recieved Count', 'Rec Count', 'RecCount', 'Success');
+  const expectedCol = findColumn(firstRfAny, 'Expected', 'Exp', 'Total', 'Expected Count', 'Exp Count', 'ExpCount', 'Expected Pkts', 'Exp Pkts', 'Expected Packets', 'Tx Count', 'Sent');
+  const receivedCol = findColumn(firstRfAny, 'Received', 'Rec', 'Recd', 'Rcvd', 'SuccessCount', 'Recieved Count', 'Received Count', 'Rec Count', 'RecCount', 'Received Pkts', 'Rec Pkts', 'Received Packets', 'Rx Count', 'Success');
   const radioCol = findColumn(firstRfAny, 'Radio', 'Modem', 'RadioId', 'Radio_Id', 'ModemId', 'Modem_Id', 'Radio No', 'RadioNo', 'Radio_No');
   const directionCol = findColumn(firstRfAny, 'Direction', 'Mode', 'Nominal/Reverse', 'Type', 'Nominal_Reverse', 'Dir', 'Nom/Rev', 'Nominal_Rev');
 
@@ -856,7 +971,8 @@ export const processDashboardData = (
     const keys = Object.keys(row);
     const findInRow = (...aliases: string[]) => {
       for (const alias of aliases) {
-        const found = keys.find(k => k.toLowerCase().replace(/\s/g, '') === (alias || '').toLowerCase().replace(/\s/g, ''));
+        const target = normalizeHeaderKey(alias);
+        const found = keys.find(k => normalizeHeaderKey(k) === target);
         if (found) return found;
       }
       return null;
@@ -864,7 +980,7 @@ export const processDashboardData = (
 
     const effectiveSource = source;
 
-    const sIdCol = findInRow('Station Id', 'StationId', 'Station_Id', 'Station', 'Stn', 'StnId', 'Stn_Id', 'Station Name', 'StationName');
+    const sIdCol = findInRow('Station Id', 'StationId', 'Station_Id', 'Station Code', 'StationCode', 'Stn Code', 'StnCode', 'Station', 'Stn', 'StnId', 'Stn_Id', 'Station Name', 'StationName');
     let stnId = normalizeStationId(sIdCol ? row[sIdCol] : '');
     
     // Priority 2: Extracted from filename (very reliable for station logs)
@@ -895,9 +1011,9 @@ export const processDashboardData = (
     // ABSOLUTE DYNAMIC HEADER LOGIC (User Requested: "ONLY Loco Id HEADER")
     let rawRowLocoId = getLocoFromRowDynamically(row);
 
-    // If no row-level header found, fallback to the first valid global locoId detected during initial pass 
-    // ONLY as a last resort to keep the data associated with a loco.
-    if (!rawRowLocoId && isValidLocoId(locoId)) {
+    // If no row-level header found, fallback to the first valid global locoId ONLY for train-side logs
+    // Station-side logs without a Loco Id belong to 'Station Log' so they apply across all locos.
+    if (!rawRowLocoId && effectiveSource === 'train' && isValidLocoId(locoId)) {
       rawRowLocoId = locoId;
     }
     
@@ -925,9 +1041,9 @@ export const processDashboardData = (
       source: effectiveSource
     };
     
-    const eCol = findInRow('Expected', 'Exp', 'Total', 'Expected Count', 'Exp Count', 'ExpCount') || (keys.length > 5 ? keys[5] : '');
-    const rCol = findInRow('Received', 'Rec', 'SuccessCount', 'Recieved Count', 'Rec Count', 'RecCount', 'Success') || (keys.length > 6 ? keys[6] : '');
-    const pCol = findInRow('Percentage', 'Perc', 'Success', 'RFCOMM %', 'Success %', 'Perc %', 'SuccessPerc', 'Success_Perc') || (keys.length > 7 ? keys[7] : '');
+    const eCol = findInRow('Expected', 'Exp', 'Total', 'Expected Count', 'Exp Count', 'ExpCount', 'Expected Pkts', 'Exp Pkts', 'Expected Packets', 'Tx Count', 'Sent') || (keys.length > 5 ? keys[5] : '');
+    const rCol = findInRow('Received', 'Rec', 'Recd', 'Rcvd', 'SuccessCount', 'Recieved Count', 'Received Count', 'Rec Count', 'RecCount', 'Received Pkts', 'Rec Pkts', 'Received Packets', 'Rx Count', 'Success') || (keys.length > 6 ? keys[6] : '');
+    const pCol = findInRow('Percentage', 'Perc', 'Success', 'RFCOMM %', 'RFCOMM', 'Success %', 'Perc %', 'SuccessPerc', 'Success_Perc', 'Success Rate') || (keys.length > 7 ? keys[7] : '');
 
     const exp = parseNumber(row[eCol]);
     const rec = parseNumber(row[rCol]);
@@ -2625,18 +2741,17 @@ export const processDashboardData = (
   const endTime = allTimes.length > 0 ? allTimes[allTimes.length - 1] : 'N/A';
 
   const allDatesSet = new Set<string>();
-  rfData.forEach(row => {
-    const d = row._extractedDate || (rfDateCol && row[rfDateCol]);
-    if (d) allDatesSet.add(String(d).trim());
-  });
-  trnData?.forEach(row => {
-    const d = row._extractedDate || (trnDateCol && row[trnDateCol]);
-    if (d) allDatesSet.add(String(d).trim());
-  });
-  radioData.forEach(row => {
-    const d = row._extractedDate || (radioDateCol && row[radioDateCol]);
-    if (d) allDatesSet.add(String(d).trim());
-  });
+  const addNormalizedDate = (raw: any) => {
+    if (!raw) return;
+    const norm = normalizeDate(String(raw).trim());
+    if (norm && norm !== 'Unknown' && norm !== 'N/A') {
+      allDatesSet.add(norm);
+    }
+  };
+  rfData.forEach(row => addNormalizedDate(row._extractedDate || (rfDateCol && row[rfDateCol])));
+  rfStData.forEach(row => addNormalizedDate(row._extractedDate || (rfDateCol && row[rfDateCol])));
+  trnData?.forEach(row => addNormalizedDate(row._extractedDate || (trnDateCol && row[trnDateCol])));
+  radioData.forEach(row => addNormalizedDate(row._extractedDate || (radioDateCol && row[radioDateCol])));
 
   // Sort dates chronologically
   const allDates = Array.from(allDatesSet).sort((a, b) => parseDateString(a) - parseDateString(b));
