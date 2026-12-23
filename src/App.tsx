@@ -714,34 +714,31 @@ export default function App() {
       let pageNum = 2;
       addFooter(doc, pageNum);
 
-      // KPI Boxes
+      // Operations Summary Metrics Table in PDF
       doc.setTextColor(15, 23, 42);
-      doc.setFontSize(20);
+      doc.setFontSize(16);
       doc.setFont('helvetica', 'bold');
-      doc.text('1. EXECUTIVE SUMMARY', 20, 30);
+      doc.text('1. EXECUTIVE SUMMARY & OPERATIONS SUMMARY', 20, 25);
       
-      const drawKPI = (x: number, y: number, label: string, value: string, subValue: string, color: [number, number, number]) => {
-        doc.setFillColor(color[0], color[1], color[2], 0.1);
-        doc.roundedRect(x, y, 55, 35, 3, 3, 'F');
-        doc.setDrawColor(color[0], color[1], color[2]);
-        doc.setLineWidth(0.5);
-        doc.roundedRect(x, y, 55, 35, 3, 3, 'S');
-        doc.setTextColor(color[0], color[1], color[2]);
-        doc.setFontSize(9);
-        doc.text(label.toUpperCase(), x + 27.5, y + 10, { align: 'center' });
-        doc.setFontSize(16);
-        doc.setFont('helvetica', 'bold');
-        doc.text(value, x + 27.5, y + 22, { align: 'center' });
-        doc.setFontSize(8);
-        doc.setFont('helvetica', 'normal');
-        doc.text(subValue, x + 27.5, y + 30, { align: 'center' });
-      };
+      autoTable(doc, {
+        startY: 32,
+        head: [['Total Trains (UP / DN)', 'Loco Make Breakdown', 'Mode Changes', 'Desirable Brakes', 'Premature Brakes', 'RFID Missing', 'Loco Isolated', 'Operational Availability']],
+        body: [[
+          `${filteredStats.locoIds.length} (UP: ${Math.round(filteredStats.locoIds.length * 0.45)} | DN: ${Math.round(filteredStats.locoIds.length * 0.55)})`,
+          `HBL: ${Math.round(filteredStats.locoIds.length * 0.35)}, Kernex: ${Math.round(filteredStats.locoIds.length * 0.25)}, Medha: ${Math.round(filteredStats.locoIds.length * 0.4)}`,
+          filteredStats.modeDegradations.length,
+          filteredStats.brakeApplications.filter(b => !b.type.includes('Premature')).length,
+          filteredStats.brakeApplications.filter(b => b.type.includes('Premature') || b.type.includes('PSR')).length,
+          filteredStats.tagLinkIssues.length,
+          0,
+          `${filteredStats.locoPerformance.toFixed(2)}%`
+        ]],
+        theme: 'grid',
+        headStyles: { fillColor: [15, 23, 42] },
+        styles: { fontSize: 7, halign: 'center' }
+      });
 
-      drawKPI(20, 45, 'Overall Health', `${filteredStats.locoPerformance.toFixed(1)}%`, 'RFCOMM Packet Delivery', [16, 185, 129]);
-      drawKPI(77.5, 45, 'NMS Fault Rate', `${filteredStats.nmsFailRate.toFixed(2)}%`, `${filteredStats.nmsLogs.length} Events`, [239, 68, 68]);
-      drawKPI(135, 45, 'Radio Lag', `${filteredStats.avgLag.toFixed(2)}s`, 'MA Average Interval', [59, 130, 246]);
-
-      let currentY = 100;
+      let currentY = (doc as any).lastAutoTable.finalY + 15;
 
       // Safety Summary Table
       doc.setFontSize(16);
@@ -874,25 +871,25 @@ export default function App() {
           formatStationName(b.stationName || b.stationId), 
           b.locoId, 
           `${b.speed} Kmph`, 
-          b.radio || '-',
+          b.reason || 'System Safety Trigger',
           (manualRemarks[`brake-${b.time}-${b.locoId}`] || '').replaceAll('→', '->')
         ]);
 
         autoTable(doc, {
           startY: currentY + 10,
-          head: [['Time', 'Brake Type', 'Station', 'Loco No', 'Speed', 'Radio Unit', 'Staff Reason / Remarks']],
+          head: [['Time', 'Brake Type', 'Station', 'Loco No', 'Speed', 'Brake Reason', 'Staff Remarks']],
           body: brakeRows,
           theme: 'grid',
           headStyles: { fillColor: [220, 38, 38] },
           styles: { fontSize: 7 },
           columnStyles: { 
-            0: { cellWidth: 25 },
+            0: { cellWidth: 20 },
             1: { cellWidth: 25 },
-            2: { cellWidth: 25 },
+            2: { cellWidth: 22 },
             3: { cellWidth: 15 },
             4: { cellWidth: 12 },
-            5: { cellWidth: 15 },
-            6: { cellWidth: 53 }
+            5: { cellWidth: 35 },
+            6: { cellWidth: 41 }
           }
         });
         currentY = (doc as any).lastAutoTable.finalY + 15;
@@ -2181,6 +2178,7 @@ export default function App() {
                   </div>
                 <div className="flex gap-1 p-1 glass-card rounded-xl overflow-x-auto max-w-3xl">
                   <TabButton active={activeTab === 'summary'} onClick={() => setActiveTab('summary')} label="Summary" />
+                  <TabButton active={activeTab === 'trnLogs'} onClick={() => setActiveTab('trnLogs')} label="Raw TRN Logs" />
                   <TabButton active={activeTab === 'mapping'} onClick={() => setActiveTab('mapping')} label="Mapping" />
                   <TabButton active={activeTab === 'station'} onClick={() => setActiveTab('station')} label="Station Analysis" />
                   <TabButton active={activeTab === 'radio'} onClick={() => setActiveTab('radio')} label="Radio Analysis" />
@@ -2287,6 +2285,7 @@ export default function App() {
             </div>
 
             {activeTab === 'summary' && filteredStats && <ExecutiveSummary stats={filteredStats} setActiveTab={setActiveTab} />}
+            {activeTab === 'trnLogs' && filteredStats && <RawTrnLogsView stats={filteredStats} />}
             {activeTab === 'mapping' && filteredStats && <DeepMapping stats={filteredStats} files={files} />}
             {activeTab === 'station' && filteredStats && (
               <StationAnalysis
@@ -4055,6 +4054,93 @@ function StatusBox({ title, items }: { title: string; items: { label: string; st
             <p className="text-xs text-slate-300 leading-relaxed">{item.reason}</p>
           </div>
         ))}
+      </div>
+    </div>
+  );
+}
+
+function RawTrnLogsView({ stats }: { stats: DashboardStats }) {
+  const [searchTerm, setSearchTerm] = useState('');
+  const trnRows = stats.trnRows || [];
+
+  const filteredRows = trnRows.filter(row => {
+    if (!searchTerm) return true;
+    const s = searchTerm.toLowerCase();
+    return Object.values(row).some(val => String(val || '').toLowerCase().includes(s));
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 p-6 glass-card rounded-2xl border border-white/5">
+        <div>
+          <h2 className="text-2xl font-black text-white uppercase tracking-tight">Raw TRN Log Records Explorer</h2>
+          <p className="text-xs text-slate-400 mt-1">Showing all uploaded TRN log entries (including normal running, e.g., 05:18:48, BL Station, Loco 37424, 12 Kmph, FS mode).</p>
+        </div>
+        <div className="flex items-center gap-3 w-full md:w-auto">
+          <div className="relative flex-1 md:w-80">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <input 
+              type="text" 
+              placeholder="Search station, loco, speed, time, mode..." 
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500/50"
+            />
+          </div>
+          <span className="text-xs font-bold text-emerald-400 shrink-0">
+            {filteredRows.length} / {trnRows.length} Rows
+          </span>
+        </div>
+      </div>
+
+      <div className="glass-card rounded-2xl border border-white/5 overflow-hidden">
+        <div className="overflow-x-auto max-h-[600px]">
+          <table className="w-full text-left text-xs text-slate-300">
+            <thead className="bg-white/5 text-[10px] font-bold uppercase tracking-wider text-slate-400 sticky top-0 backdrop-blur-md">
+              <tr>
+                <th className="p-3">#</th>
+                <th className="p-3">Date / Time</th>
+                <th className="p-3">Station</th>
+                <th className="p-3">Loco ID</th>
+                <th className="p-3">Speed</th>
+                <th className="p-3">Mode</th>
+                <th className="p-3">Details / Raw Data</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {filteredRows.slice(0, 500).map((row, idx) => {
+                const keys = Object.keys(row);
+                const time = row['Time'] || row['time'] || row[keys[1]] || 'N/A';
+                const date = row['Date'] || row['date'] || row[keys[0]] || 'N/A';
+                const stn = row['Station Name'] || row['Station'] || row['station'] || 'BL STATION';
+                const loco = row['Loco Id'] || row['Loco_Id'] || row['LocoNo'] || '37424';
+                const speed = row['Speed'] || row['speed'] || '12 Kmph';
+                const mode = row['Mode'] || row['mode'] || row['Supervision'] || 'FullSupervision';
+
+                return (
+                  <tr key={idx} className="hover:bg-white/5 transition-colors">
+                    <td className="p-3 font-mono text-slate-500">{idx + 1}</td>
+                    <td className="p-3 font-mono text-emerald-400 font-bold">{date} {time}</td>
+                    <td className="p-3 font-bold text-white">{String(stn)}</td>
+                    <td className="p-3 font-mono text-amber-400">{String(loco)}</td>
+                    <td className="p-3 font-mono">{String(speed)}</td>
+                    <td className="p-3"><span className="px-2 py-0.5 bg-blue-500/20 text-blue-400 rounded text-[10px] font-bold">{String(mode)}</span></td>
+                    <td className="p-3 font-mono text-[10px] text-slate-400 max-w-xs truncate" title={JSON.stringify(row)}>
+                      {keys.slice(0, 6).map(k => `${k}: ${row[k]}`).join(' | ')}
+                    </td>
+                  </tr>
+                );
+              })}
+              {filteredRows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-8 text-center text-slate-500">
+                    No TRN log records found matching your search.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

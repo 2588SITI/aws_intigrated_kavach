@@ -160,6 +160,7 @@ export interface DashboardStats {
     date: string;
     locoId: string | number;
   }[];
+  trnRows?: any[];
   startTime: string;
   endTime: string;
   detectedDivision?: string;
